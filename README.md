@@ -34,6 +34,10 @@ Run a command when the currently executing script or subshell ends. This overwri
 * $1   - The command to execute.
 * $2-@ - Optional arguments to pass to the command.
 
+The command and its arguments are escaped, so they are run exactly as given and are not evaluated a second time. When no command is given, nothing is added.
+
+Note: Bash 4.4 and newer show the parent's `EXIT` trap inside a subshell even though it does not run there. When a subshell calls `on::exit` while its parent has its own `EXIT` trap, that trap is kept and also runs when the subshell ends.
+
 Examples
 
      # Download a file
