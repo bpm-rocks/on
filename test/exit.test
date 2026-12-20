@@ -2,17 +2,19 @@
 
 unittest::setup() {
     touch file1 file2
+    # The library is not checked by ShellCheck through the test file.
+    # shellcheck disable=SC1091
     . ../libon
 }
 
 unittest::teardown() {
-    rm -f file1 file2
+    rm -f file1 file2 file3 'file4; rm file1' "file5 \$(rm file1)" order.log
 }
 
 unittest::case::exit-runs() {
     (
         on::exit rm file1
-    )
+    ) || return 1
     [[ -f file2 ]] || return 1
     [[ ! -f file1 ]] || return 1
 }
@@ -22,10 +24,10 @@ unittest::case::exit-runs-at-right-time() {
         on::exit rm file1
         (
             on::exit rm file2
-        )
-        [[ -f file1 ]] || return 1
-        [[ ! -f file2 ]] || return 1
-    )
+        ) || exit 1
+        [[ -f file1 ]] || exit 1
+        [[ ! -f file2 ]] || exit 1
+    ) || return 1
     [[ ! -f file1 ]] || return 1
 }
 
@@ -33,7 +35,107 @@ unittest::case::preserve-existing-trap() {
     (
         trap "rm file1" EXIT
         on::exit rm file2
-    )
+    ) || return 1
     [[ ! -f file1 ]] || return 1
     [[ ! -f file2 ]] || return 1
+}
+
+unittest::case::preserve-existing-trap-with-quotes() {
+    (
+        trap "echo 'it'\"'\"'s here' > file3" EXIT
+        on::exit rm file2
+    ) || return 1
+    [[ "$(cat file3)" == "it's here" ]] || return 1
+    [[ ! -f file2 ]] || return 1
+}
+
+unittest::case::commands-run-in-order() {
+    (
+        trap "echo trap >> order.log" EXIT
+        on::exit eval "echo one >> order.log"
+        on::exit eval "echo two >> order.log"
+        on::exit eval "echo three >> order.log"
+    ) || return 1
+    [[ "$(cat order.log)" == trap$'\n'one$'\n'two$'\n'three ]] || return 1
+}
+
+unittest::case::arguments-are-not-evaluated() {
+    (
+        on::exit touch 'file4; rm file1' "file5 \$(rm file1)"
+    ) || return 1
+    [[ -f file1 ]] || return 1
+    [[ -f 'file4; rm file1' ]] || return 1
+    [[ -f "file5 \$(rm file1)" ]] || return 1
+}
+
+unittest::case::exit-status-is-kept() {
+    local result
+
+    result=0
+    (
+        on::exit rm file1
+        exit 3
+    ) || result=$?
+    [[ "$result" -eq 3 ]] || return 1
+    [[ ! -f file1 ]] || return 1
+}
+
+unittest::case::subshell-does-not-run-parent-commands() {
+    (
+        on::exit touch file3
+        (
+            rm file3 2> /dev/null || :
+            on::exit rm file2
+        ) || exit 1
+        [[ ! -f file3 ]] || exit 1
+        [[ ! -f file2 ]] || exit 1
+    ) || return 1
+    [[ -f file3 ]] || return 1
+}
+
+unittest::case::works-without-bashpid() {
+    (
+        # Bash 3 does not have BASHPID. Unsetting it removes its special
+        # meaning, which mimics an older Bash.
+        unset BASHPID
+        on::exit rm file1
+        (
+            on::exit rm file2
+        ) || exit 1
+        [[ -f file1 ]] || exit 1
+        [[ ! -f file2 ]] || exit 1
+    ) || return 1
+    [[ ! -f file1 ]] || return 1
+}
+
+unittest::case::no-command-adds-nothing() {
+    local result
+
+    result=$(
+        (
+            on::exit
+            on::exit rm file1
+        ) 2>&1
+    ) || return 1
+    [[ -z "$result" ]] || return 1
+    [[ ! -f file1 ]] || return 1
+}
+
+unittest::case::exit-trap-without-commands() {
+    (
+        on::exitTrap
+    ) || return 1
+    [[ -f file1 ]] || return 1
+}
+
+unittest::case::exit-trap-runs-commands() {
+    (
+        on::exit rm file1
+        on::exitTrap
+        [[ ! -f file1 ]] || exit 1
+        touch file1
+    ) || return 1
+
+    # The trap also ran when the subshell ended.
+    [[ ! -f file1 ]] || return 1
 }
