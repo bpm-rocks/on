@@ -3,6 +3,8 @@ BPM Library: On
 
 Trigger actions based on specific events.
 
+The library adds functions to a Bash environment so your shell scripts can leverage this extra functionality. It is intended to be included with [BPM](https://github.com/bpm-rocks/bpm) and depends on the `is`, `log` and `string` libraries.
+
 
 Installation
 ============
