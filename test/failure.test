@@ -1,0 +1,343 @@
+#!/usr/bin/env bash
+
+# Cleanups that fail, run as separate scripts so the exit status of the
+# script can be checked. Each script is run with no options, with `set -e`,
+# with `set -eEu -o pipefail` and an ERR trap, and with `strict::mode`.
+
+# bpm is found on PATH at runtime, so ShellCheck can not follow it.
+# shellcheck disable=SC1091
+. bpm
+bpm::include unittest
+unittest::run
+
+unittest::teardown() {
+    rm -f failure-script failure-log
+}
+
+# Writes failure-script. The script loads this working copy of the library,
+# turns on the options for $1, then runs the rest of the arguments as lines.
+# `ok NAME` and `failWith STATUS NAME` append NAME to failure-log; `failWith`
+# then returns STATUS.
+#
+# $1   - Options: none, e, eEu (with an ERR trap) or strict (strict::mode).
+# $2-@ - Lines of the script.
+writeScript() {
+    local options=$1
+
+    shift
+    # The script's code is written as is, without expanding anything.
+    # shellcheck disable=SC2016
+    printf '%s\n' '. bpm' 'bpm::include on' 'bpm::include strict' \
+        'ok() { echo "$1" >> failure-log; }' \
+        'failWith() { echo "$2" >> failure-log; return "$1"; }' > failure-script || return 1
+
+    case "$options" in
+        none)
+            ;;
+
+        e)
+            echo 'set -e' >> failure-script
+            ;;
+
+        eEu)
+            echo 'set -eEu -o pipefail' >> failure-script
+            # shellcheck disable=SC2016
+            echo "trap 'echo \"ERR-TRAP \${FUNCNAME[*]-}\" >&2' ERR" >> failure-script
+            ;;
+
+        strict)
+            echo 'strict::mode' >> failure-script
+            ;;
+
+        *)
+            return 1
+            ;;
+    esac
+
+    printf '%s\n' "$@" >> failure-script
+}
+
+# Runs failure-script. Sets `output` (stdout and stderr), `status` and `log`
+# (the contents of failure-log, one name per line).
+runScript() {
+    rm -f failure-log
+    status=0
+    output=$("$BASH" failure-script 2>&1) || status=$?
+    log=""
+
+    if [[ -f failure-log ]]; then
+        log=$(cat failure-log)
+    fi
+}
+
+# Counts the lines of `output` that contain $2 and puts the number in the
+# variable named $1.
+countLines() {
+    local line found=0
+
+    while IFS= read -r line; do
+        if [[ "$line" == *"$2"* ]]; then
+            found=$((found + 1))
+        fi
+    done <<< "$output"
+
+    eval "$1=\$found"
+}
+
+# Checks how often the ERR trap ran (ours or strict::mode's). It must never
+# run inside on::exitTrap, including inside the cleanups. When $1 is
+# "script", the script's own failure must have run it at least once.
+checkErrTraps() {
+    local inTrap line total=0
+
+    countLines inTrap "on::exitTrap"
+
+    if [[ "$inTrap" != 0 ]]; then
+        explain "Expected no ERR trap inside on::exitTrap"
+
+        return 1
+    fi
+
+    while IFS= read -r line; do
+        if [[ "$line" == "ERR-TRAP"* || "$line" == "Error detected"* ]]; then
+            total=$((total + 1))
+        fi
+    done <<< "$output"
+
+    if [[ "$1" == script && "$total" == 0 ]]; then
+        explain "Expected the ERR trap for the script's own failure"
+
+        return 1
+    fi
+}
+
+# Shows what a script did when a check fails.
+explain() {
+    echo "$1" >&2
+    echo "--- script" >&2
+    cat failure-script >&2
+    echo "--- status: $status" >&2
+    echo "--- log:" >&2
+    echo "$log" >&2
+    echo "--- output:" >&2
+    echo "$output" >&2
+}
+
+# The first, middle or last of three cleanups fails with status 5, and the
+# script ends with success, with failure or with `exit 3`. Every cleanup
+# runs, the failure is logged once, the script keeps its own status, and an
+# ERR trap never runs inside on::exitTrap. (On Bash 3.2, `is::array` in
+# on::exit can run the ERR trap; that is outside the trap.)
+checkMatrix() {
+    local options=$1 position ending expected errFrom i lines warnings
+
+    for position in 1 2 3; do
+        for ending in true false 'exit 3'; do
+            lines=()
+
+            for i in 1 2 3; do
+                if [[ "$i" == "$position" ]]; then
+                    lines[${#lines[@]}]="on::exit failWith 5 c$i"
+                else
+                    lines[${#lines[@]}]="on::exit ok c$i"
+                fi
+            done
+
+            lines[${#lines[@]}]=$ending
+            writeScript "$options" "${lines[@]}" || return 1
+            runScript
+
+            case "$ending" in
+                true)
+                    expected=0
+                    ;;
+
+                false)
+                    expected=1
+                    ;;
+
+                *)
+                    expected=3
+                    ;;
+            esac
+
+            errFrom=""
+
+            if [[ "$ending" == false && ( "$options" == eEu || "$options" == strict ) ]]; then
+                errFrom=script
+            fi
+
+            countLines warnings "WARN:"
+
+            if [[ "$status" != "$expected" ]]; then
+                explain "Expected status $expected"
+
+                return 1
+            fi
+
+            if [[ "$log" != $'c1\nc2\nc3' ]]; then
+                explain "Expected every cleanup to run once, in order"
+
+                return 1
+            fi
+
+            if [[ "$warnings" != 1 || "$output" != *"WARN: on::exit command failed with status 5: failWith 5 c$position"* ]]; then
+                explain "Expected one warning about the failing cleanup"
+
+                return 1
+            fi
+
+            checkErrTraps "$errFrom" || return 1
+        done
+    done
+}
+
+unittest::case::failing-cleanup-no-options() {
+    checkMatrix none
+}
+
+unittest::case::failing-cleanup-set-e() {
+    checkMatrix e
+}
+
+unittest::case::failing-cleanup-set-eEu-pipefail-err-trap() {
+    checkMatrix eEu
+}
+
+unittest::case::failing-cleanup-strict-mode() {
+    checkMatrix strict
+}
+
+# Several failing cleanups are each logged with their own status.
+unittest::case::several-failing-cleanups() {
+    local options warnings
+
+    for options in none e eEu strict; do
+        writeScript "$options" 'on::exit failWith 4 c1' 'on::exit failWith 5 c2' 'on::exit failWith 6 c3' 'exit 3' || return 1
+        runScript
+        countLines warnings "WARN:"
+
+        if [[ "$status" != 3 || "$log" != $'c1\nc2\nc3' || "$warnings" != 3 ]] \
+            || [[ "$output" != *"status 4: failWith 4 c1"*"status 5: failWith 5 c2"*"status 6: failWith 6 c3"* ]]; then
+            explain "Expected three warnings and status 3"
+
+            return 1
+        fi
+
+        checkErrTraps "" || return 1
+    done
+}
+
+# `set -e` does not apply inside a cleanup, so a cleanup function goes on
+# past its own failing step. Its status is that of its last command.
+unittest::case::cleanup-function-continues-past-failing-steps() {
+    local options warnings
+
+    for options in none e eEu strict; do
+        writeScript "$options" 'cleanup() { ok a; false; ok b; }' 'on::exit cleanup' 'on::exit ok c' || return 1
+        runScript
+        countLines warnings "WARN:"
+
+        if [[ "$status" != 0 || "$log" != $'a\nb\nc' || "$warnings" != 0 ]]; then
+            explain "Expected the cleanup function to finish"
+
+            return 1
+        fi
+
+        checkErrTraps "" || return 1
+    done
+}
+
+# A cleanup that calls `exit 7` ends the trap: later cleanups do not run and
+# the script exits with 7.
+unittest::case::cleanup-calling-exit-ends-the-trap() {
+    local ending options
+
+    for options in none e eEu strict; do
+        for ending in true 'exit 3'; do
+            writeScript "$options" 'on::exit ok c1' 'on::exit exit 7' 'on::exit ok c3' "$ending" || return 1
+            runScript
+
+            if [[ "$status" != 7 || "$log" != c1 ]]; then
+                explain "Expected status 7 and only the first cleanup"
+
+                return 1
+            fi
+
+            checkErrTraps "" || return 1
+        done
+    done
+}
+
+# A cleanup that calls `exit` without a status ends the trap and keeps the
+# script's status.
+unittest::case::cleanup-calling-exit-without-status() {
+    local options
+
+    for options in none e eEu strict; do
+        writeScript "$options" 'on::exit ok c1' 'on::exit exit' 'on::exit ok c3' 'exit 3' || return 1
+        runScript
+
+        if [[ "$status" != 3 || "$log" != c1 ]]; then
+            explain "Expected status 3 and only the first cleanup"
+
+            return 1
+        fi
+
+        checkErrTraps "" || return 1
+    done
+}
+
+# Subshells run their own cleanups (failing ones too) when they end, keep
+# their own status, and the parent's cleanups still run.
+unittest::case::subshell-cleanups() {
+    local options warnings
+
+    for options in none e eEu strict; do
+        writeScript "$options" 'on::exit ok p1' 'on::exit failWith 6 p2' \
+            '(on::exit failWith 5 s1; on::exit ok s2; exit 2)' 'exit $?' || return 1
+        runScript
+        countLines warnings "WARN:"
+
+        if [[ "$status" != 2 || "$log" != $'s1\ns2\np1\np2' || "$warnings" != 2 ]] \
+            || [[ "$output" != *"status 5: failWith 5 s1"*"status 6: failWith 6 p2"* ]]; then
+            explain "Expected subshell and parent cleanups, status 2"
+
+            return 1
+        fi
+
+        checkErrTraps "" || return 1
+    done
+}
+
+# With DEBUG on, the trap's debug messages do not stop it either.
+unittest::case::debug-logging() {
+    local options
+
+    for options in none e eEu strict; do
+        writeScript "$options" 'on::exit ok c1' 'on::exit failWith 5 c2' 'on::exit ok c3' 'exit 3' || return 1
+        DEBUG='*' runScript
+
+        if [[ "$status" != 3 || "$log" != $'c1\nc2\nc3' ]] \
+            || [[ "$output" != *"DEBUG: Running on::exit trap ["*"], exit status 3"*"WARN: on::exit command failed with status 5"*"DEBUG: Done running on::exit traps"* ]]; then
+            explain "Expected debug messages and every cleanup"
+
+            return 1
+        fi
+
+        checkErrTraps "" || return 1
+    done
+}
+
+# The ERR trap is put back after the trap runs, for when on::exitTrap is
+# called directly.
+unittest::case::err-trap-is-restored() {
+    writeScript none "trap 'echo my-err-trap' ERR" 'on::exit failWith 5 c1' 'on::exitTrap' 'trap -p ERR' || return 1
+    runScript
+
+    if [[ "$status" != 0 || "$output" != *"trap -- 'echo my-err-trap' ERR"* || "$output" == *"my-err-trap"$'\n'* ]]; then
+        explain "Expected the ERR trap to be restored and not run"
+
+        return 1
+    fi
+}
