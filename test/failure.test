@@ -85,12 +85,23 @@ countLines() {
 }
 
 # Checks how often the ERR trap ran (ours or strict::mode's). It must never
-# run inside on::exitTrap, including inside the cleanups. When $1 is
-# "script", the script's own failure must have run it at least once.
+# run inside on::exitTrap, including inside the cleanups, nor for on::exit
+# itself. When $1 is "script", the script's own failure must have run it at
+# least once. When $1 is empty, it must not have run at all. When $1 is
+# "any", it may have run outside on::exitTrap (for a failing subshell).
 checkErrTraps() {
     local inTrap line total=0
 
-    countLines inTrap "on::exitTrap"
+    # strict::mode's stack trace names the function as "on::exitTrap(): ";
+    # our ERR trap lists FUNCNAME. Bash 4.0 can show "trap on::exitTrap EXIT"
+    # as the failed command for a failing subshell, which is not inside it.
+    countLines inTrap "on::exitTrap(): "
+
+    while IFS= read -r line; do
+        if [[ "$line" == "ERR-TRAP"*"on::exitTrap"* ]]; then
+            inTrap=$((inTrap + 1))
+        fi
+    done <<< "$output"
 
     if [[ "$inTrap" != 0 ]]; then
         explain "Expected no ERR trap inside on::exitTrap"
@@ -106,6 +117,22 @@ checkErrTraps() {
 
     if [[ "$1" == script && "$total" == 0 ]]; then
         explain "Expected the ERR trap for the script's own failure"
+
+        return 1
+    fi
+
+    if [[ -z "$1" && "$total" != 0 ]]; then
+        explain "Expected no ERR trap"
+
+        return 1
+    fi
+
+    # Bash 3.2 and 4.0 used to run it for is::array in on::exit (fixed in
+    # is 2.0.1).
+    countLines inTrap "on::exit(): "
+
+    if [[ "$inTrap" != 0 ]]; then
+        explain "Expected no ERR trap for on::exit"
 
         return 1
     fi
@@ -126,8 +153,7 @@ explain() {
 # The first, middle or last of three cleanups fails with status 5, and the
 # script ends with success, with failure or with `exit 3`. Every cleanup
 # runs, the failure is logged once, the script keeps its own status, and an
-# ERR trap never runs inside on::exitTrap. (On Bash 3.2, `is::array` in
-# on::exit can run the ERR trap; that is outside the trap.)
+# ERR trap never runs inside on::exitTrap.
 checkMatrix() {
     local options=$1 position ending expected errFrom i lines warnings
 
@@ -306,7 +332,9 @@ unittest::case::subshell-cleanups() {
             return 1
         fi
 
-        checkErrTraps "" || return 1
+        # The subshell's `exit 2` is a failure of the script, which runs the
+        # ERR trap on Bash 4 and newer.
+        checkErrTraps any || return 1
     done
 }
 
@@ -343,15 +371,15 @@ unittest::case::err-trap-is-restored() {
 }
 
 # The warning shows only the command's name, unescaped, and its status: the
-# arguments may hold secrets. (strict::mode is not used: on Bash 3.2 its
-# stack trace for is::array in on::exit shows the arguments.)
+# arguments may hold secrets. strict::mode is used: its ERR trap prints a
+# stack trace with the callers' arguments, so it must not run.
 unittest::case::warning-leaves-out-arguments() {
     local warnings
 
     mkdir -p "failure dir" || return 1
     printf '%s\n' '#!/bin/sh' 'exit 6' > "failure dir/fail cmd" || return 1
     chmod +x "failure dir/fail cmd" || return 1
-    writeScript e 'on::exit failWith 5 c1 "Authorization: Bearer s3cr3t-token"' \
+    writeScript strict 'on::exit failWith 5 c1 "Authorization: Bearer s3cr3t-token"' \
         'on::exit "./failure dir/fail cmd" --password=hunter2' || return 1
     runScript
     rm -rf "failure dir"
@@ -364,4 +392,6 @@ unittest::case::warning-leaves-out-arguments() {
 
         return 1
     fi
+
+    checkErrTraps ""
 }
