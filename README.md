@@ -46,7 +46,7 @@ Requirements
 
 * Bash 3.2 or newer. Bash 3 has no `BASHPID`, so there `on::exit` and the exit trap run `sh` to find the current process ID.
 * bpm 2.x (`bpm=>=2.0.0 <3.0.0` in `bpm.ini`). bpm 1.x installs on 1.x.
-* [is](https://github.com/bpm-rocks/is), [log](https://github.com/bpm-rocks/log) and [string](https://github.com/bpm-rocks/string) `^2.0.0`, which need [assign](https://github.com/bpm-rocks/assign), [strict](https://github.com/bpm-rocks/strict) and [array](https://github.com/bpm-rocks/array).
+* [is](https://github.com/bpm-rocks/is) and [log](https://github.com/bpm-rocks/log) `^2.0.0`, and [string](https://github.com/bpm-rocks/string) `^2.0.0 || ^3.0.0` (on only uses `string::escape`, which is the same in both), which need [assign](https://github.com/bpm-rocks/assign), [strict](https://github.com/bpm-rocks/strict) and [array](https://github.com/bpm-rocks/array).
 
 
 API
