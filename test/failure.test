@@ -181,7 +181,7 @@ checkMatrix() {
                 return 1
             fi
 
-            if [[ "$warnings" != 1 || "$output" != *"WARN: on::exit command failed with status 5: failWith 5 c$position"* ]]; then
+            if [[ "$warnings" != 1 || "$output" != *"WARN: on::exit cleanup failed (status 5): failWith"* ]]; then
                 explain "Expected one warning about the failing cleanup"
 
                 return 1
@@ -218,7 +218,7 @@ unittest::case::several-failing-cleanups() {
         countLines warnings "WARN:"
 
         if [[ "$status" != 3 || "$log" != $'c1\nc2\nc3' || "$warnings" != 3 ]] \
-            || [[ "$output" != *"status 4: failWith 4 c1"*"status 5: failWith 5 c2"*"status 6: failWith 6 c3"* ]]; then
+            || [[ "$output" != *"(status 4): failWith"*"(status 5): failWith"*"(status 6): failWith"* ]]; then
             explain "Expected three warnings and status 3"
 
             return 1
@@ -300,7 +300,7 @@ unittest::case::subshell-cleanups() {
         countLines warnings "WARN:"
 
         if [[ "$status" != 2 || "$log" != $'s1\ns2\np1\np2' || "$warnings" != 2 ]] \
-            || [[ "$output" != *"status 5: failWith 5 s1"*"status 6: failWith 6 p2"* ]]; then
+            || [[ "$output" != *"(status 5): failWith"*"(status 6): failWith"* ]]; then
             explain "Expected subshell and parent cleanups, status 2"
 
             return 1
@@ -319,7 +319,7 @@ unittest::case::debug-logging() {
         DEBUG='*' runScript
 
         if [[ "$status" != 3 || "$log" != $'c1\nc2\nc3' ]] \
-            || [[ "$output" != *"DEBUG: Running on::exit trap ["*"], exit status 3"*"WARN: on::exit command failed with status 5"*"DEBUG: Done running on::exit traps"* ]]; then
+            || [[ "$output" != *"DEBUG: Running on::exit trap ["*"], exit status 3"*"DEBUG: Running on::exit command: failWith 5 c2"*"WARN: on::exit cleanup failed (status 5): failWith"*"DEBUG: Done running on::exit traps"* ]]; then
             explain "Expected debug messages and every cleanup"
 
             return 1
@@ -337,6 +337,30 @@ unittest::case::err-trap-is-restored() {
 
     if [[ "$status" != 0 || "$output" != *"trap -- 'echo my-err-trap' ERR"* || "$output" == *"my-err-trap"$'\n'* ]]; then
         explain "Expected the ERR trap to be restored and not run"
+
+        return 1
+    fi
+}
+
+# The warning shows only the command's name, unescaped, and its status: the
+# arguments may hold secrets. (strict::mode is not used: on Bash 3.2 its
+# stack trace for is::array in on::exit shows the arguments.)
+unittest::case::warning-leaves-out-arguments() {
+    local warnings
+
+    mkdir -p "failure dir" || return 1
+    printf '%s\n' '#!/bin/sh' 'exit 6' > "failure dir/fail cmd" || return 1
+    chmod +x "failure dir/fail cmd" || return 1
+    writeScript e 'on::exit failWith 5 c1 "Authorization: Bearer s3cr3t-token"' \
+        'on::exit "./failure dir/fail cmd" --password=hunter2' || return 1
+    runScript
+    rm -rf "failure dir"
+    countLines warnings "WARN:"
+
+    if [[ "$status" != 0 || "$log" != c1 || "$warnings" != 2 || "$output" == *"s3cr3t"* || "$output" == *"hunter2"* ]] \
+        || [[ "$output" != *"WARN: on::exit cleanup failed (status 5): failWith"$'\n'* ]] \
+        || [[ "$output" != *"WARN: on::exit cleanup failed (status 6): ./failure dir/fail cmd" ]]; then
+        explain "Expected warnings with only the command names"
 
         return 1
     fi

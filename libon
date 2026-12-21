@@ -87,8 +87,9 @@ on::exit() {
 # Bash to ensure that it always executes at the end of a script or subshell.
 #
 # Every command runs, in the order added, even when an earlier one fails. A
-# command that fails is logged with `log::warn` (the command and its status)
-# and does not stop the rest. Commands run on the right side of `||`, so
+# command that fails is logged with `log::warn`, showing only the command's
+# name and its status (the arguments may hold secrets; `log::debug` shows
+# the whole command), and does not stop the rest. Commands run on the right side of `||`, so
 # `set -e` does not apply inside them: a cleanup function with several steps
 # continues past its own failing steps. The `ERR` trap is removed while the
 # commands run and put back afterwards.
@@ -112,7 +113,7 @@ on::exitTrap() {
     #: This must be the first statement: it is the status the script or
     #: subshell is exiting with.
     local status=$?
-    local cmd cmdStatus errTrap itemArray length name pid
+    local cmd cmdName cmdStatus errTrap itemArray length name pid
 
     #: Nothing in this function may fail outright, so `set -e` can't end it
     #: early. The ERR trap is removed while it runs: Bash 3.2 runs the ERR
@@ -149,7 +150,13 @@ on::exitTrap() {
                 eval "$cmd" || cmdStatus=$?
 
                 if [[ "$cmdStatus" -ne 0 ]]; then
-                    log::warn "on::exit command failed with status $cmdStatus: $cmd" || :
+                    #: Only the command's name is shown: its arguments may
+                    #: hold secrets, and warnings are always shown. `read`
+                    #: without -r undoes the escaping without running
+                    #: anything.
+                    # shellcheck disable=SC2162
+                    IFS=$' \t\n' read cmdName _ <<< "$cmd" || :
+                    log::warn "on::exit cleanup failed (status $cmdStatus): $cmdName" || :
                 fi
             done
 

@@ -18,7 +18,7 @@ Run commands when events happen in Bash; today, when the script or subshell exit
 
 When the script or subshell ends:
 
-* Every cleanup command runs, even if an earlier one fails. A failing command is logged as a warning with `log::warn`, showing the command and its status, for example `WARN: on::exit command failed with status 1: rm /tmp/missing`.
+* Every cleanup command runs, even if an earlier one fails. A failing command is logged as a warning with `log::warn`, showing only the command's name and its status, for example `WARN: on::exit cleanup failed (status 1): rm`. The arguments are left out because they may hold secrets; with `DEBUG` set, `log::debug` shows each whole command as it runs.
 * The exit status is the script's own: the status from `exit N` or from its last command. A failing cleanup does not change it, and cleanups that succeed do not turn a failing script into a successful one.
 * This also holds with `set -e`, `set -eEu -o pipefail` with an `ERR` trap, and [strict](https://github.com/bpm-rocks/strict)'s `strict::mode`. Cleanup commands run on the right side of `||`, so `set -e` does not apply inside them: a cleanup function with several steps continues past its own failing steps (check them yourself if a later step depends on an earlier one). The `ERR` trap is removed while the cleanups run.
 * A cleanup that calls `exit` ends the cleanups there: the remaining ones do not run. `exit 7` makes the exit status 7; `exit` without a number keeps the script's status.
@@ -91,7 +91,7 @@ Returns nothing.
 
 Function that runs the `on::exit` commands.  This is set as the EXIT trap in Bash to ensure that it always executes at the end of a script or subshell.
 
-Every command runs, in the order added, even when an earlier one fails. A command that fails is logged with `log::warn` (the command and its status) and does not stop the rest. Commands run on the right side of `||`, so `set -e` does not apply inside them: a cleanup function with several steps continues past its own failing steps. The `ERR` trap is removed while the commands run and put back afterwards.
+Every command runs, in the order added, even when an earlier one fails. A command that fails is logged with `log::warn`, showing only the command's name and its status (the arguments may hold secrets; `log::debug` shows the whole command), and does not stop the rest. Commands run on the right side of `||`, so `set -e` does not apply inside them: a cleanup function with several steps continues past its own failing steps. The `ERR` trap is removed while the commands run and put back afterwards.
 
 The exit status of the script or subshell stays its own: Bash keeps the status it had when the `EXIT` trap started (from `exit N` or the last command), whatever the commands return. A command that calls `exit` ends the trap at once; the remaining commands do not run and `exit N` sets the final status to N (`exit` without a number keeps the original status).
 
