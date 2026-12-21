@@ -1,11 +1,7 @@
 #!/usr/bin/env bash
-
-# bpm is found on PATH at runtime, so ShellCheck can not follow it.
-# shellcheck disable=SC1091
-. bpm
-bpm::include is
-bpm::include log
-bpm::include string
+# Event functions. This file only defines functions; it needs the is, log and
+# string libraries, which are listed in bpm.ini. `bpm::include on` and
+# `bpm bundle` load them (and their dependencies) first.
 
 
 # Run a command when the currently executing script or subshell ends. This

@@ -1,9 +1,16 @@
 #!/usr/bin/env bash
 
+# bpm and the library are sourced from paths ShellCheck can not follow.
+# shellcheck disable=SC1091
+. bpm
+bpm::include unittest
+unittest::run
+
 unittest::setup() {
-    touch file1 file2
-    # The library is not checked by ShellCheck through the test file.
-    # shellcheck disable=SC1091
+    touch file1 file2 || return 1
+    bpm::include is || return 1
+    bpm::include log || return 1
+    bpm::include string || return 1
     . ../libon
 }
 
